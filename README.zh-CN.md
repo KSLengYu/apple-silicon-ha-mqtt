@@ -74,15 +74,35 @@ launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/io.github.apple-silico
 }
 ```
 
-### 低电量模式开关（可选）
+### 低电量模式、重启与关机（可选）
 
-远程切换低电量模式会执行 `sudo -n /usr/bin/pmset -a lowpowermode 0|1`。不想开免密 `sudo` 就保持 `false`；如果要开启，建议只放行这一条命令（`sudo visudo -f /etc/sudoers.d/apple-silicon-ha-mqtt`）：
+`low_power_mode`、`restart`、`shutdown` 默认都是 `false`。`restart` 和 `shutdown` 会优先执行 `sudo -n /sbin/shutdown`，未配 `sudoers` 时回退到 `osascript`（`System Events`）。想免密只放行这几条命令，可运行 `sudo visudo -f /etc/sudoers.d/apple-silicon-ha-mqtt`：
 
 ```text
-YOUR_USERNAME ALL=(root) NOPASSWD: /usr/bin/pmset -a lowpowermode 0, /usr/bin/pmset -a lowpowermode 1
+YOUR_USERNAME ALL=(root) NOPASSWD: /usr/bin/pmset -a lowpowermode 0, /usr/bin/pmset -a lowpowermode 1, /sbin/shutdown -r now, /sbin/shutdown -h now
 ```
 
-然后把 `config.json` 里的 `low_power_mode` 改为 `true` 并重启服务。
+然后把 `config.json` 的 `controls` 里对应项改为 `true` 并重启 LaunchAgent。
+
+### 在 Home Assistant 里配网络唤醒（Wake-on-LAN）
+
+在 macOS 电池/节能设置中打开“唤醒以供网络访问”，再往 Home Assistant `configuration.yaml` 加一个 `wake_on_lan` 开关：
+
+```yaml
+wake_on_lan:
+
+switch:
+  - platform: wake_on_lan
+    name: "Mac Power"
+    mac: "AA-BB-CC-DD-EE-FF"
+    host: "mac.local"
+    turn_off:
+      service: button.press
+      target:
+        entity_id: button.mac_apple_silicon_sleep
+```
+
+Apple Silicon 只支持从休眠状态通过 WoL 唤醒，不支持彻底关机后的冷开机。
 
 ## 面板示例
 

@@ -126,6 +126,31 @@ cards:
         name: Sleep
         icon: mdi:power-sleep
         color: deep-orange
+      # Optional: enable restart/shutdown in config.json controls first.
+      - type: tile
+        entity: button.mac_apple_silicon_restart
+        name: Restart
+        icon: mdi:restart
+        color: red
+        tap_action:
+          action: call-service
+          service: button.press
+          target:
+            entity_id: button.mac_apple_silicon_restart
+          confirmation:
+            text: Restart this Mac?
+      - type: tile
+        entity: button.mac_apple_silicon_shutdown
+        name: Shut Down
+        icon: mdi:power
+        color: red
+        tap_action:
+          action: call-service
+          service: button.press
+          target:
+            entity_id: button.mac_apple_silicon_shutdown
+          confirmation:
+            text: Shut down this Mac?
   - type: entities
     title: Hardware & Link Details
     show_header_toggle: false

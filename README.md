@@ -74,15 +74,35 @@ Example `fallback` block (such as HiveMQ Cloud bridged to Mosquitto):
 }
 ```
 
-### Low Power Mode (Optional)
+### Low Power Mode, Restart, and Shut Down (Optional)
 
-Remote `low_power_mode` calls `sudo -n /usr/bin/pmset -a lowpowermode 0|1`. Leave it `false` if you do not want passwordless `sudo`, or allow only that command via `sudo visudo -f /etc/sudoers.d/apple-silicon-ha-mqtt`:
+Remote `low_power_mode`, `restart`, and `shutdown` default to `false`. `restart` and `shutdown` try `sudo -n /sbin/shutdown` first and fall back to `osascript` (`System Events`) if `sudoers` is not configured. To allow only these commands without a password, run `sudo visudo -f /etc/sudoers.d/apple-silicon-ha-mqtt`:
 
 ```text
-YOUR_USERNAME ALL=(root) NOPASSWD: /usr/bin/pmset -a lowpowermode 0, /usr/bin/pmset -a lowpowermode 1
+YOUR_USERNAME ALL=(root) NOPASSWD: /usr/bin/pmset -a lowpowermode 0, /usr/bin/pmset -a lowpowermode 1, /sbin/shutdown -r now, /sbin/shutdown -h now
 ```
 
-Then set `"low_power_mode": true` in `config.json` and restart the LaunchAgent.
+Then enable the keys you want under `controls` in `config.json` and restart the LaunchAgent.
+
+### Wake-on-LAN in Home Assistant
+
+Add a `wake_on_lan` switch in Home Assistant `configuration.yaml` to wake a sleeping Mac and put it back to sleep (enable "Wake for network access" in macOS Energy/Battery settings):
+
+```yaml
+wake_on_lan:
+
+switch:
+  - platform: wake_on_lan
+    name: "Mac Power"
+    mac: "AA-BB-CC-DD-EE-FF"
+    host: "mac.local"
+    turn_off:
+      service: button.press
+      target:
+        entity_id: button.mac_apple_silicon_sleep
+```
+
+Apple Silicon Macs support Wake-on-LAN from sleep only, not cold boot from full shutdown.
 
 ## Dashboard Example
 

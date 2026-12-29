@@ -14,7 +14,9 @@
     "low_power_mode": false,
     "display_sleep": true,
     "lock_screen": true,
-    "sleep": true
+    "sleep": true,
+    "restart": false,
+    "shutdown": false
   },
   "primary": {
     "name": "LAN",

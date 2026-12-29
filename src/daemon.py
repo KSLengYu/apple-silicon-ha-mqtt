@@ -91,6 +91,8 @@ LABELS = {
         "display_sleep": "Display Sleep",
         "lock_screen": "Lock Screen",
         "sleep": "Sleep",
+        "restart": "Restart",
+        "shutdown": "Shut Down",
         "ps_ac": "AC",
         "ps_battery": "Battery",
         "bs_charging": "Charging",
@@ -127,6 +129,8 @@ LABELS = {
         "display_sleep": "立即息屏",
         "lock_screen": "立即锁屏",
         "sleep": "立即休眠",
+        "restart": "立即重启",
+        "shutdown": "立即关机",
         "ps_ac": "AC 供电",
         "ps_battery": "电池供电",
         "bs_charging": "充电中",
@@ -226,6 +230,8 @@ class MacHADaemon:
             "display_sleep": bool(ctrl_cfg.get("display_sleep", True)),
             "lock_screen": bool(ctrl_cfg.get("lock_screen", True)),
             "sleep": bool(ctrl_cfg.get("sleep", True)),
+            "restart": bool(ctrl_cfg.get("restart", False)),
+            "shutdown": bool(ctrl_cfg.get("shutdown", False)),
         }
 
         self.primary = cfg["primary"]
@@ -592,6 +598,38 @@ class MacHADaemon:
                 },
             ))
 
+        if self.controls["restart"]:
+            entities.append((
+                "button",
+                "restart",
+                {
+                    "unique_id": f"{self.device_id}_restart",
+                    "default_entity_id": f"button.{b}_restart",
+                    "name": tr["restart"],
+                    "command_topic": f"{b}/cmd/restart",
+                    "payload_press": "PRESS",
+                    "icon": "mdi:restart",
+                    "device": dev,
+                    **avail,
+                },
+            ))
+
+        if self.controls["shutdown"]:
+            entities.append((
+                "button",
+                "shutdown",
+                {
+                    "unique_id": f"{self.device_id}_shutdown",
+                    "default_entity_id": f"button.{b}_shutdown",
+                    "name": tr["shutdown"],
+                    "command_topic": f"{b}/cmd/shutdown",
+                    "payload_press": "PRESS",
+                    "icon": "mdi:power",
+                    "device": dev,
+                    **avail,
+                },
+            ))
+
         return entities
 
     def publish_discovery(self):
@@ -603,8 +641,9 @@ class MacHADaemon:
 
     def _is_duplicate_cmd(self, cmd, payload):
         now = time.monotonic()
-        is_button = cmd in ("display_sleep", "lock_screen", "sleep")
-        window = 5.0 if is_button else 1.5
+        is_power_btn = cmd in ("sleep", "restart", "shutdown")
+        is_button = is_power_btn or cmd in ("display_sleep", "lock_screen")
+        window = 10.0 if is_power_btn else (5.0 if is_button else 1.5)
         key = cmd if is_button else (cmd, payload)
         with self.dedup_lock:
             stale = [k for k, ts in self.recent_cmds.items() if now - ts > 15.0]
@@ -659,6 +698,22 @@ class MacHADaemon:
                 self.publish_offline_blocking()
                 self._disconnect_client()
                 subprocess.run(["/usr/bin/pmset", "sleepnow"], capture_output=True, text=True, timeout=5, check=False)
+            elif cmd == "restart":
+                log("Remote restart requested -> publishing offline & disconnecting")
+                self.sleeping = True
+                self.publish_offline_blocking()
+                self._disconnect_client()
+                res = subprocess.run(["/usr/bin/sudo", "-n", "/sbin/shutdown", "-r", "now"], capture_output=True, text=True, timeout=5, check=False)
+                if res.returncode != 0:
+                    subprocess.run(["/usr/bin/osascript", "-e", 'tell application "System Events" to restart'], capture_output=True, text=True, timeout=5, check=False)
+            elif cmd == "shutdown":
+                log("Remote shutdown requested -> publishing offline & disconnecting")
+                self.sleeping = True
+                self.publish_offline_blocking()
+                self._disconnect_client()
+                res = subprocess.run(["/usr/bin/sudo", "-n", "/sbin/shutdown", "-h", "now"], capture_output=True, text=True, timeout=5, check=False)
+                if res.returncode != 0:
+                    subprocess.run(["/usr/bin/osascript", "-e", 'tell application "System Events" to shut down'], capture_output=True, text=True, timeout=5, check=False)
         except Exception as exc:
             log(f"Command {cmd} failed: {exc}")
 
