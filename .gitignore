@@ -1,0 +1,10 @@
+config.json
+venv/
+build/
+bin/
+*.dylib
+*.o
+*.log
+__pycache__/
+*.pyc
+.DS_Store

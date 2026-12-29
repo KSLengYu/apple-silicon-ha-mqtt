@@ -1,0 +1,28 @@
+{
+  "device_name": "",
+  "device_id": "",
+  "base_topic": "",
+  "discovery_prefix": "homeassistant",
+  "language": "en",
+  "ac_interval": 5,
+  "battery_interval": 25,
+  "lan_probe_interval": 60,
+  "controls": {
+    "brightness": true,
+    "volume": true,
+    "mute": true,
+    "low_power_mode": false,
+    "display_sleep": true,
+    "lock_screen": true,
+    "sleep": true
+  },
+  "primary": {
+    "name": "LAN",
+    "host": "homeassistant.local",
+    "port": 1883,
+    "username": "YOUR_MQTT_USER",
+    "password": "YOUR_MQTT_PASSWORD",
+    "tls": false
+  },
+  "fallback": null
+}

@@ -1,0 +1,145 @@
+# Replace `mac_apple_silicon` with the `base_topic` printed at startup (or set in config.json).
+type: grid
+visibility:
+  - condition: state
+    entity: binary_sensor.mac_apple_silicon_online
+    state: "on"
+cards:
+  - type: heading
+    heading: Mac · Apple Silicon
+    heading_style: subtitle
+    icon: mdi:laptop-mac
+  - type: gauge
+    entity: sensor.mac_apple_silicon_cpu_load
+    name: CPU Load
+    unit: "%"
+    needle: true
+    severity:
+      green: 0
+      yellow: 60
+      red: 85
+  - type: gauge
+    entity: sensor.mac_apple_silicon_gpu_load
+    name: GPU Load
+    unit: "%"
+    needle: true
+    severity:
+      green: 0
+      yellow: 60
+      red: 85
+  - type: gauge
+    entity: sensor.mac_apple_silicon_memory_usage
+    name: RAM Usage
+    unit: "%"
+    needle: true
+    severity:
+      green: 0
+      yellow: 65
+      red: 88
+  - type: gauge
+    entity: sensor.mac_apple_silicon_system_power
+    name: System Power
+    unit: W
+    min: 0
+    max: 100
+    needle: true
+    severity:
+      green: 0
+      yellow: 35
+      red: 65
+  - type: glance
+    show_name: true
+    show_icon: true
+    show_state: true
+    state_color: true
+    entities:
+      - entity: sensor.mac_apple_silicon_power_source
+        name: Power
+      - entity: sensor.mac_apple_silicon_battery_level
+        name: Battery
+      - entity: sensor.mac_apple_silicon_fan_rpm
+        name: Fan
+      - entity: sensor.mac_apple_silicon_cpu_power
+        name: CPU W
+      - entity: sensor.mac_apple_silicon_uptime
+        name: Uptime
+  - type: sensor
+    graph: line
+    entity: sensor.mac_apple_silicon_cpu_temp
+    name: CPU Temp
+    detail: 1
+    unit: "°C"
+  - type: sensor
+    graph: line
+    entity: sensor.mac_apple_silicon_gpu_temp
+    name: GPU Temp
+    detail: 1
+    unit: "°C"
+  - type: sensor
+    graph: line
+    entity: sensor.mac_apple_silicon_skin_temp
+    name: Skin Temp
+    detail: 1
+    unit: "°C"
+  - type: tile
+    entity: number.mac_apple_silicon_brightness
+    name: Brightness
+    icon: mdi:brightness-6
+    color: amber
+    features:
+      - type: numeric-input
+        style: slider
+  - type: tile
+    entity: number.mac_apple_silicon_volume
+    name: Volume
+    icon: mdi:volume-high
+    color: cyan
+    features:
+      - type: numeric-input
+        style: slider
+  - type: grid
+    columns: 2
+    square: false
+    cards:
+      - type: tile
+        entity: switch.mac_apple_silicon_mute
+        name: Mute
+        icon: mdi:volume-mute
+        color: cyan
+      - type: tile
+        entity: switch.mac_apple_silicon_low_power_mode
+        name: Low Power
+        icon: mdi:leaf
+        color: green
+      - type: tile
+        entity: button.mac_apple_silicon_display_sleep
+        name: Display Sleep
+        icon: mdi:monitor-off
+        color: blue-grey
+      - type: tile
+        entity: button.mac_apple_silicon_lock_screen
+        name: Lock Screen
+        icon: mdi:lock
+        color: indigo
+      - type: tile
+        entity: button.mac_apple_silicon_sleep
+        name: Sleep
+        icon: mdi:power-sleep
+        color: deep-orange
+  - type: entities
+    title: Hardware & Link Details
+    show_header_toggle: false
+    state_color: true
+    entities:
+      - entity: sensor.mac_apple_silicon_cpu_power
+        name: CPU Power
+      - entity: sensor.mac_apple_silicon_gpu_power
+        name: GPU Power
+      - entity: sensor.mac_apple_silicon_battery_power
+        name: Battery Power
+      - entity: sensor.mac_apple_silicon_fan_rpm
+        name: Fan RPM
+      - entity: sensor.mac_apple_silicon_disk_usage
+        name: Disk Usage
+      - entity: sensor.mac_apple_silicon_mqtt_link
+        name: MQTT Link
