@@ -38,28 +38,40 @@ UID_NUM="$(id -u)"
 mkdir -p "${INSTALL_DIR}" "${CONFIG_DIR}" "${PLIST_DIR}" "${HOME}/Library/Logs"
 chmod 700 "${CONFIG_DIR}"
 
+DAEMON_TMP="${INSTALL_DIR}/daemon.py.tmp.$$"
+DYLIB_TMP="${INSTALL_DIR}/libmac_native.dylib.tmp.$$"
+PW_TMP="${INSTALL_DIR}/apple-silicon-ha-powerwatch.tmp.$$"
+trap 'rm -f "${DAEMON_TMP}" "${DYLIB_TMP}" "${PW_TMP}"' EXIT
+
+xml_escape() {
+  "${PYTHON_BIN}" -c 'import html, sys; print(html.escape(sys.argv[1], quote=False), end="")' "$1"
+}
+
 echo "Copying daemon.py..."
-cp "${REPO_DIR}/src/daemon.py" "${INSTALL_DIR}/daemon.py"
-chmod 755 "${INSTALL_DIR}/daemon.py"
+cp "${REPO_DIR}/src/daemon.py" "${DAEMON_TMP}"
+chmod 755 "${DAEMON_TMP}"
+mv -f "${DAEMON_TMP}" "${INSTALL_DIR}/daemon.py"
 
 echo "Compiling libmac_native.dylib..."
 clang -O2 -Wall -arch arm64 -shared -fPIC \
-  -o "${INSTALL_DIR}/libmac_native.dylib" \
+  -o "${DYLIB_TMP}" \
   "${REPO_DIR}/src/mac_native.c" \
   -framework CoreFoundation -framework IOKit -framework CoreGraphics \
   -framework CoreAudio -lobjc
+mv -f "${DYLIB_TMP}" "${INSTALL_DIR}/libmac_native.dylib"
 
 echo "Compiling apple-silicon-ha-powerwatch..."
 clang -O2 -Wall -arch arm64 \
-  -o "${INSTALL_DIR}/apple-silicon-ha-powerwatch" \
+  -o "${PW_TMP}" \
   "${REPO_DIR}/src/powerwatch.c" \
   -framework IOKit -framework CoreFoundation
+mv -f "${PW_TMP}" "${INSTALL_DIR}/apple-silicon-ha-powerwatch"
 
 echo "Setting up Python venv with paho-mqtt..."
 if [[ ! -x "${INSTALL_DIR}/venv/bin/python3" ]]; then
   "${PYTHON_BIN}" -m venv "${INSTALL_DIR}/venv"
 fi
-"${INSTALL_DIR}/venv/bin/pip" install -q --upgrade paho-mqtt
+"${INSTALL_DIR}/venv/bin/pip" install -q --upgrade "paho-mqtt>=2.0,<3.0"
 
 CONFIG_NEEDS_EDIT=0
 if [[ ! -f "${CONFIG_FILE}" ]]; then
@@ -68,19 +80,25 @@ if [[ ! -f "${CONFIG_FILE}" ]]; then
   CONFIG_NEEDS_EDIT=1
 fi
 
+ESC_LABEL="$(xml_escape "${LABEL}")"
+ESC_PY="$(xml_escape "${INSTALL_DIR}/venv/bin/python3")"
+ESC_DAEMON="$(xml_escape "${INSTALL_DIR}/daemon.py")"
+ESC_CONFIG="$(xml_escape "${CONFIG_FILE}")"
+ESC_LOG="$(xml_escape "${LOG_FILE}")"
+
 cat > "${PLIST_FILE}" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>${LABEL}</string>
+    <string>${ESC_LABEL}</string>
     <key>ProgramArguments</key>
     <array>
-        <string>${INSTALL_DIR}/venv/bin/python3</string>
-        <string>${INSTALL_DIR}/daemon.py</string>
+        <string>${ESC_PY}</string>
+        <string>${ESC_DAEMON}</string>
         <string>--config</string>
-        <string>${CONFIG_FILE}</string>
+        <string>${ESC_CONFIG}</string>
     </array>
     <key>LimitLoadToSessionType</key>
     <string>Aqua</string>
@@ -95,9 +113,9 @@ cat > "${PLIST_FILE}" <<EOF
     <key>ThrottleInterval</key>
     <integer>10</integer>
     <key>StandardOutPath</key>
-    <string>${LOG_FILE}</string>
+    <string>${ESC_LOG}</string>
     <key>StandardErrorPath</key>
-    <string>${LOG_FILE}</string>
+    <string>${ESC_LOG}</string>
 </dict>
 </plist>
 EOF

@@ -88,6 +88,7 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_initialized = 0;
 
 static io_connect_t g_smc_conn = 0;
+static mach_port_t g_host_port = MACH_PORT_NULL;
 static uint64_t g_memsize = 0;
 static vm_size_t g_page_size = 4096;
 static time_t g_boot_sec = 0;
@@ -183,7 +184,8 @@ static int smc_read_double(const char *key, double *out_val) {
     in.key = fourcc(key);
     in.data8 = SMC_CMD_READ_KEYINFO;
     size_t out_sz = sizeof(out);
-    if (IOConnectCallStructMethod(g_smc_conn, KERNEL_INDEX_SMC, &in, sizeof(in), &out, &out_sz) != KERN_SUCCESS) {
+    if (IOConnectCallStructMethod(g_smc_conn, KERNEL_INDEX_SMC, &in, sizeof(in), &out, &out_sz) != KERN_SUCCESS ||
+        out.result != 0) {
         return -1;
     }
     uint32_t dsize = out.keyInfo.dataSize;
@@ -196,7 +198,8 @@ static int smc_read_double(const char *key, double *out_val) {
     in.keyInfo.dataSize = dsize;
     in.data8 = SMC_CMD_READ_BYTES;
     out_sz = sizeof(out);
-    if (IOConnectCallStructMethod(g_smc_conn, KERNEL_INDEX_SMC, &in, sizeof(in), &out, &out_sz) != KERN_SUCCESS) {
+    if (IOConnectCallStructMethod(g_smc_conn, KERNEL_INDEX_SMC, &in, sizeof(in), &out, &out_sz) != KERN_SUCCESS ||
+        out.result != 0) {
         return -1;
     }
 
@@ -286,7 +289,7 @@ static void read_hid_thermals(double *cpu_avg, double *cpu_max, int *cpu_ok, dou
         if (!ev) continue;
         double temp = fn_hid_get_float(ev, kIOHIDEventFieldTemperatureLevel);
         CFRelease(ev);
-        if (temp <= 5.0 || temp >= 125.0) continue;
+        if (!isfinite(temp) || temp <= 5.0 || temp >= 125.0) continue;
 
         if (is_cpu) {
             c_sum += temp;
@@ -381,9 +384,10 @@ static int ca_get_default_output(AudioDeviceID *out_dev) {
 }
 
 static int read_cpu_load(double *out_pct) {
+    if (g_host_port == MACH_PORT_NULL) return -1;
     host_cpu_load_info_data_t info;
     mach_msg_type_number_t count = HOST_CPU_LOAD_INFO_COUNT;
-    if (host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, (host_info_t)&info, &count) != KERN_SUCCESS) {
+    if (host_statistics(g_host_port, HOST_CPU_LOAD_INFO, (host_info_t)&info, &count) != KERN_SUCCESS) {
         return -1;
     }
     uint32_t cur[4] = {
@@ -397,7 +401,7 @@ static int read_cpu_load(double *out_pct) {
         g_prev_cpu_valid = 1;
         usleep(150000);
         count = HOST_CPU_LOAD_INFO_COUNT;
-        if (host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, (host_info_t)&info, &count) != KERN_SUCCESS) {
+        if (host_statistics(g_host_port, HOST_CPU_LOAD_INFO, (host_info_t)&info, &count) != KERN_SUCCESS) {
             return -1;
         }
         cur[0] = info.cpu_ticks[CPU_STATE_USER];
@@ -452,7 +456,10 @@ int mac_init(void) {
     if (sysctlbyname("kern.boottime", &bt, &sz, NULL, 0) == 0) {
         g_boot_sec = bt.tv_sec;
     }
-    host_page_size(mach_host_self(), &g_page_size);
+    if (g_host_port == MACH_PORT_NULL) {
+        g_host_port = mach_host_self();
+    }
+    host_page_size(g_host_port, &g_page_size);
 
     io_service_t smc_svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"));
     if (smc_svc) {
@@ -524,7 +531,8 @@ int mac_init(void) {
     /* Prime CPU baseline */
     host_cpu_load_info_data_t info;
     mach_msg_type_number_t count = HOST_CPU_LOAD_INFO_COUNT;
-    if (host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, (host_info_t)&info, &count) == KERN_SUCCESS) {
+    if (g_host_port != MACH_PORT_NULL &&
+        host_statistics(g_host_port, HOST_CPU_LOAD_INFO, (host_info_t)&info, &count) == KERN_SUCCESS) {
         g_prev_cpu[0] = info.cpu_ticks[CPU_STATE_USER];
         g_prev_cpu[1] = info.cpu_ticks[CPU_STATE_SYSTEM];
         g_prev_cpu[2] = info.cpu_ticks[CPU_STATE_IDLE];
@@ -543,6 +551,10 @@ void mac_cleanup(void) {
     if (g_ior_sub_ch) { CFRelease(g_ior_sub_ch); g_ior_sub_ch = NULL; }
     if (g_ior_sub) { CFRelease(g_ior_sub); g_ior_sub = NULL; }
     if (g_smc_conn) { IOServiceClose(g_smc_conn); g_smc_conn = 0; }
+    if (g_host_port != MACH_PORT_NULL) {
+        mach_port_deallocate(mach_task_self(), g_host_port);
+        g_host_port = MACH_PORT_NULL;
+    }
     g_prev_cpu_valid = 0;
     g_initialized = 0;
     pthread_mutex_unlock(&g_lock);
@@ -645,7 +657,8 @@ int mac_sample_json(char *buf, size_t buf_len) {
     double mem_pct = 0.0, mem_used_gb = 0.0, mem_total_gb = (double)g_memsize / (1024.0 * 1024.0 * 1024.0);
     double mem_active_gb = 0.0, mem_wired_gb = 0.0, mem_comp_gb = 0.0, mem_cached_gb = 0.0;
     int mem_ok = 0;
-    if (g_memsize > 0 && host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vm, &vm_cnt) == KERN_SUCCESS) {
+    if (g_memsize > 0 && g_host_port != MACH_PORT_NULL &&
+        host_statistics64(g_host_port, HOST_VM_INFO64, (host_info64_t)&vm, &vm_cnt) == KERN_SUCCESS) {
         double ps = (double)g_page_size;
         double active = (double)vm.active_count * ps;
         double wired = (double)vm.wire_count * ps;
@@ -667,7 +680,7 @@ int mac_sample_json(char *buf, size_t buf_len) {
     if (g_ior_sub && g_ior_sub_ch && g_ior_prev && fn_ior_create_samples && fn_ior_create_delta) {
         double now = mono_sec();
         double dt = now - g_ior_prev_ts;
-        if (dt >= 0.05 && dt <= 120.0) {
+        if (dt >= 0.05 && dt <= 3600.0) {
             CFDictionaryRef cur = fn_ior_create_samples(g_ior_sub, g_ior_sub_ch, NULL);
             if (cur) {
                 CFDictionaryRef delta = fn_ior_create_delta(g_ior_prev, cur, NULL);
@@ -703,7 +716,7 @@ int mac_sample_json(char *buf, size_t buf_len) {
                     CFRelease(delta);
                 }
             }
-        } else if (dt > 120.0) {
+        } else if (dt > 3600.0) {
             CFDictionaryRef cur = fn_ior_create_samples(g_ior_sub, g_ior_sub_ch, NULL);
             if (cur) {
                 CFRelease(g_ior_prev);
@@ -872,10 +885,10 @@ int mac_sample_json(char *buf, size_t buf_len) {
     CGDirectDisplayID builtin_id = 0;
     if (fn_ds_get_br && find_builtin_display(&builtin_id)) {
         float br = 0.0f;
-        if (fn_ds_get_br(builtin_id, &br) == 0) {
+        if (fn_ds_get_br(builtin_id, &br) == 0 && isfinite(br)) {
+            if (br < 0.0f) br = 0.0f;
+            if (br > 1.0f) br = 1.0f;
             brightness = (int)llround((double)br * 100.0);
-            if (brightness < 0) brightness = 0;
-            if (brightness > 100) brightness = 100;
             has_builtin_display = 1;
         }
     }
@@ -892,9 +905,11 @@ int mac_sample_json(char *buf, size_t buf_len) {
             kAudioObjectPropertyElementMain
         };
         if (AudioObjectGetPropertyData(dev, &addr_vmvc, 0, NULL, &vsz, &vol) == noErr) {
-            if (vol < 0.0f) vol = 0.0f;
-            if (vol > 1.0f) vol = 1.0f;
-            volume = (int)llround((double)vol * 100.0);
+            if (isfinite(vol)) {
+                if (vol < 0.0f) vol = 0.0f;
+                if (vol > 1.0f) vol = 1.0f;
+                volume = (int)llround((double)vol * 100.0);
+            }
         } else {
             AudioObjectPropertyAddress addr_ch1 = {
                 kAudioDevicePropertyVolumeScalar,
@@ -902,7 +917,7 @@ int mac_sample_json(char *buf, size_t buf_len) {
                 1
             };
             vsz = sizeof(vol);
-            if (AudioObjectGetPropertyData(dev, &addr_ch1, 0, NULL, &vsz, &vol) == noErr) {
+            if (AudioObjectGetPropertyData(dev, &addr_ch1, 0, NULL, &vsz, &vol) == noErr && isfinite(vol)) {
                 if (vol < 0.0f) vol = 0.0f;
                 if (vol > 1.0f) vol = 1.0f;
                 volume = (int)llround((double)vol * 100.0);

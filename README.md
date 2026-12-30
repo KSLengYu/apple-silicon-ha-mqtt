@@ -77,11 +77,12 @@ What it provides:
 | `device_name` | auto | Home Assistant device display name. |
 | `device_id` | auto | MQTT discovery device identifier. |
 | `base_topic` | auto | Topic prefix (`<base_topic>/state`, `<base_topic>/cmd/...`). |
+| `discovery_prefix` | `homeassistant` | Home Assistant MQTT discovery topic prefix. |
 | `language` | `en` | `en` or `zh` entity names and power state labels. |
 | `ac_interval` | `5` | Seconds between updates on AC power. |
 | `battery_interval` | `25` | Seconds between updates on battery power. |
 | `lan_probe_interval` | `60` | Seconds between LAN recovery probes while on fallback. |
-| `controls` | see example | Enable or disable individual controls (`low_power_mode` defaults to `false`). |
+| `controls` | see example | Enable or disable individual controls (`low_power_mode`, `restart`, and `shutdown` default to `false`). |
 | `primary` | required | Primary MQTT broker (`tls: false` for LAN Mosquitto). |
 | `fallback` | `null` | Optional TLS cloud broker for automatic failover outside LAN. |
 

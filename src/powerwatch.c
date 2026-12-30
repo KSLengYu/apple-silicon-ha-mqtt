@@ -2,7 +2,11 @@
 #include <IOKit/IOMessage.h>
 #include <IOKit/ps/IOPowerSources.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
+#include <errno.h>
+#include <poll.h>
 #include <stdio.h>
+#include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 static io_connect_t g_root_port = 0;
@@ -32,6 +36,47 @@ static void power_source_cb(void *ctx) {
     }
 }
 
+static int64_t mono_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void wait_for_sleep_ack(int timeout_ms) {
+    int64_t deadline = mono_ms() + timeout_ms;
+    char line[32];
+    size_t pos = 0;
+    for (;;) {
+        int64_t rem = deadline - mono_ms();
+        if (rem <= 0) return;
+        struct pollfd pfd = { .fd = STDIN_FILENO, .events = POLLIN };
+        int pr = poll(&pfd, 1, (int)rem);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            return;
+        }
+        if (pr == 0) return;
+        if (pfd.revents & POLLIN) {
+            char ch = 0;
+            ssize_t r = read(STDIN_FILENO, &ch, 1);
+            if (r == 0) return;
+            if (r < 0) {
+                if (errno == EINTR) continue;
+                return;
+            }
+            if (ch == '\n') {
+                line[pos] = '\0';
+                if (strcmp(line, "ACK_SLEEP") == 0) return;
+                pos = 0;
+            } else if (pos + 1 < sizeof(line)) {
+                line[pos++] = ch;
+            }
+        } else if (pfd.revents & (POLLHUP | POLLERR | POLLNVAL)) {
+            return;
+        }
+    }
+}
+
 static void sleep_cb(void *refcon, io_service_t service, natural_t msg_type, void *msg_arg) {
     (void)refcon;
     (void)service;
@@ -42,7 +87,7 @@ static void sleep_cb(void *refcon, io_service_t service, natural_t msg_type, voi
         case kIOMessageSystemWillSleep:
             printf("WILL_SLEEP\n");
             fflush(stdout);
-            usleep(250000);
+            wait_for_sleep_ack(2500);
             IOAllowPowerChange(g_root_port, (long)msg_arg);
             break;
         case kIOMessageSystemHasPoweredOn:

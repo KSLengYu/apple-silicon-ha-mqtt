@@ -77,11 +77,12 @@ launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/io.github.apple-silico
 | `device_name` | 自动 | Home Assistant 设备显示名称。 |
 | `device_id` | 自动 | MQTT 自动发现设备 ID。 |
 | `base_topic` | 自动 | 主题前缀（`<base_topic>/state`、`<base_topic>/cmd/...`）。 |
+| `discovery_prefix` | `homeassistant` | Home Assistant MQTT 自动发现前缀。 |
 | `language` | `en` | `en` 或 `zh`，控制实体名称与供电状态文案。 |
 | `ac_interval` | `5` | 插电时的刷新间隔（秒）。 |
 | `battery_interval` | `25` | 电池模式下的刷新间隔（秒）。 |
 | `lan_probe_interval` | `60` | 走备用公网链路时探测局域网恢复的间隔（秒）。 |
-| `controls` | 见示例 | 开关各项远程控制（`low_power_mode` 默认 `false`）。 |
+| `controls` | 见示例 | 开关各项远程控制（`low_power_mode`、`restart`、`shutdown` 默认 `false`）。 |
 | `primary` | 必填 | 主 MQTT Broker（局域网 Mosquitto 通常 `tls: false`）。 |
 | `fallback` | `null` | 可选的公网 TLS 备用 Broker，离开局域网时自动接管。 |
 

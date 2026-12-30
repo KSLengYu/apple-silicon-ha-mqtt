@@ -262,20 +262,28 @@ class MacHADaemon:
         self.active_link = None
         self.active_broker = ""
         self.active_reason = self.tr["reason_start"]
+        self._active_ep = None
 
         self.client = None
         self.client_lock = threading.Lock()
         self.collect_lock = threading.Lock()
         self.dedup_lock = threading.Lock()
+        self._shutdown_lock = threading.Lock()
         self.recent_cmds = {}
 
         self.stop_event = threading.Event()
         self.wake_event = threading.Event()
         self.refresh_event = threading.Event()
+        self._stopping = False
+        self._stop_signal = None
+        self._shutdown_done = False
+        self._sleep_cmd_deadline = None
         self.powerwatch_proc = None
+        self._pw_thread = None
 
         self._cached_ip = ""
-        self._cached_ip_ts = 0.0
+        self._cached_ip_ts = None
+        self._last_power = {}
         self._last_avail_ts = 0.0
 
         log(
@@ -287,13 +295,30 @@ class MacHADaemon:
     def _pub(self, topic, payload, qos=0, retain=True):
         with self.client_lock:
             cli = self.client
-        if cli is None or not self.connected:
+            connected = self.connected
+        if cli is None or not connected:
             return None
         try:
             return cli.publish(topic, payload, qos=qos, retain=retain)
         except Exception as exc:
             log(f"publish failed ({topic}): {exc}")
             return None
+
+    def _on_fallback(self):
+        with self.client_lock:
+            return self.fallback is not None and self._active_ep is self.fallback
+
+    def _stop_client_obj(self, cli):
+        if cli is None:
+            return
+        try:
+            cli.loop_stop()
+        except Exception:
+            pass
+        try:
+            cli.disconnect()
+        except Exception:
+            pass
 
     def publish_offline_blocking(self):
         with self.client_lock:
@@ -311,15 +336,8 @@ class MacHADaemon:
             cli = self.client
             self.client = None
             self.connected = False
-        if cli is not None:
-            try:
-                cli.loop_stop()
-            except Exception:
-                pass
-            try:
-                cli.disconnect()
-            except Exception:
-                pass
+            self._active_ep = None
+        self._stop_client_obj(cli)
 
     def _localize_power(self, data):
         ps_raw = data.get("power_source", "AC")
@@ -481,7 +499,7 @@ class MacHADaemon:
                     "default_entity_id": f"number.{b}_brightness",
                     "name": tr["brightness"],
                     "state_topic": st,
-                    "value_template": "{{ value_json.brightness }}",
+                    "value_template": "{{ value_json.brightness if value_json.brightness is defined else '' }}",
                     "command_topic": f"{b}/cmd/brightness",
                     "min": 0,
                     "max": 100,
@@ -503,7 +521,7 @@ class MacHADaemon:
                     "default_entity_id": f"number.{b}_volume",
                     "name": tr["volume"],
                     "state_topic": st,
-                    "value_template": "{{ value_json.volume }}",
+                    "value_template": "{{ value_json.volume if value_json.volume is defined else '' }}",
                     "command_topic": f"{b}/cmd/volume",
                     "min": 0,
                     "max": 100,
@@ -664,9 +682,52 @@ class MacHADaemon:
             self.recent_cmds[key] = now
             return False
 
+    def _parse_switch_payload(self, payload):
+        norm = payload.strip().upper()
+        if norm in ("ON", "1", "TRUE"):
+            return True
+        if norm in ("OFF", "0", "FALSE"):
+            return False
+        return None
+
+    def _abort_sleep_state(self, reason):
+        log(f"Power command aborted ({reason}) -> resuming MQTT")
+        self.sleeping = False
+        self._sleep_cmd_deadline = None
+        self.wake_event.set()
+        self.refresh_event.set()
+
+    def _run_power_cmd(self, cmd_name, primary_cmd, fallback_cmd=None):
+        log(f"Remote {cmd_name} requested -> publishing offline & disconnecting")
+        self.sleeping = True
+        self._sleep_cmd_deadline = time.monotonic() + 30.0
+        self.publish_offline_blocking()
+        self._disconnect_client()
+        cmds = [primary_cmd] + ([fallback_cmd] if fallback_cmd else [])
+        last_err = "failed"
+        for argv in cmds:
+            try:
+                res = subprocess.run(argv, capture_output=True, text=True, timeout=5, check=False)
+            except Exception as exc:
+                last_err = f"{argv[0]}: {exc}"
+                log(f"{cmd_name} ({argv[0]}) exception: {exc}")
+                continue
+            err_txt = res.stderr.strip()[:120]
+            log(f"{cmd_name} ({argv[0]}) -> rc={res.returncode} {err_txt}".rstrip())
+            if res.returncode == 0:
+                return
+            last_err = f"{argv[0]} rc={res.returncode}"
+        self._abort_sleep_state(last_err)
+
     def _handle_command(self, cmd, payload):
         if not self.controls.get(cmd, False):
             return
+        want_switch = None
+        if cmd in ("mute", "low_power_mode"):
+            want_switch = self._parse_switch_payload(payload)
+            if want_switch is None:
+                log(f"Ignoring invalid {cmd} payload: {payload!r}")
+                return
         if self._is_duplicate_cmd(cmd, payload):
             log(f"Dedup skipped echoed cmd={cmd} payload={payload!r}")
             return
@@ -683,17 +744,15 @@ class MacHADaemon:
                 log(f"set_volume({val}) -> rc={rc}")
                 self.refresh_event.set()
             elif cmd == "mute":
-                want = payload.strip().upper() in ("ON", "1", "TRUE")
-                rc = self.native.set_mute(want)
-                log(f"set_mute({want}) -> rc={rc}")
+                rc = self.native.set_mute(want_switch)
+                log(f"set_mute({want_switch}) -> rc={rc}")
                 self.refresh_event.set()
             elif cmd == "low_power_mode":
-                want = payload.strip().upper() in ("ON", "1", "TRUE")
                 res = subprocess.run(
-                    ["/usr/bin/sudo", "-n", "/usr/bin/pmset", "-a", "lowpowermode", "1" if want else "0"],
+                    ["/usr/bin/sudo", "-n", "/usr/bin/pmset", "-a", "lowpowermode", "1" if want_switch else "0"],
                     capture_output=True, text=True, timeout=5, check=False,
                 )
-                log(f"low_power_mode({want}) -> rc={res.returncode} {res.stderr.strip()[:120]}")
+                log(f"low_power_mode({want_switch}) -> rc={res.returncode} {res.stderr.strip()[:120]}")
                 self.refresh_event.set()
             elif cmd == "display_sleep":
                 res = subprocess.run(["/usr/bin/pmset", "displaysleepnow"], capture_output=True, text=True, timeout=5, check=False)
@@ -702,32 +761,25 @@ class MacHADaemon:
                 rc = self.native.lock_screen()
                 log(f"lock_screen -> rc={rc}")
             elif cmd == "sleep":
-                log("Remote sleep requested -> publishing offline & disconnecting")
-                self.sleeping = True
-                self.publish_offline_blocking()
-                self._disconnect_client()
-                subprocess.run(["/usr/bin/pmset", "sleepnow"], capture_output=True, text=True, timeout=5, check=False)
+                self._run_power_cmd("sleep", ["/usr/bin/pmset", "sleepnow"])
             elif cmd == "restart":
-                log("Remote restart requested -> publishing offline & disconnecting")
-                self.sleeping = True
-                self.publish_offline_blocking()
-                self._disconnect_client()
-                res = subprocess.run(["/usr/bin/sudo", "-n", "/sbin/shutdown", "-r", "now"], capture_output=True, text=True, timeout=5, check=False)
-                if res.returncode != 0:
-                    subprocess.run(["/usr/bin/osascript", "-e", 'tell application "System Events" to restart'], capture_output=True, text=True, timeout=5, check=False)
+                self._run_power_cmd(
+                    "restart",
+                    ["/usr/bin/sudo", "-n", "/sbin/shutdown", "-r", "now"],
+                    ["/usr/bin/osascript", "-e", 'tell application "System Events" to restart'],
+                )
             elif cmd == "shutdown":
-                log("Remote shutdown requested -> publishing offline & disconnecting")
-                self.sleeping = True
-                self.publish_offline_blocking()
-                self._disconnect_client()
-                res = subprocess.run(["/usr/bin/sudo", "-n", "/sbin/shutdown", "-h", "now"], capture_output=True, text=True, timeout=5, check=False)
-                if res.returncode != 0:
-                    subprocess.run(["/usr/bin/osascript", "-e", 'tell application "System Events" to shut down'], capture_output=True, text=True, timeout=5, check=False)
+                self._run_power_cmd(
+                    "shutdown",
+                    ["/usr/bin/sudo", "-n", "/sbin/shutdown", "-h", "now"],
+                    ["/usr/bin/osascript", "-e", 'tell application "System Events" to shut down'],
+                )
         except Exception as exc:
             log(f"Command {cmd} failed: {exc}")
 
-    def _connect_endpoint(self, ep, reason):
-        self._disconnect_client()
+    def _connect_endpoint(self, ep, reason, keep_existing=False):
+        if not keep_existing:
+            self._disconnect_client()
         cli_id = f"{self.device_id}-{os.getpid()}"
         cli = mqtt.Client(callback_api_version=mqtt.CallbackAPIVersion.VERSION2, client_id=cli_id)
         if ep.get("username"):
@@ -738,14 +790,33 @@ class MacHADaemon:
         cli.reconnect_delay_set(min_delay=2, max_delay=30)
 
         ready = threading.Event()
+        candidate_cancelled = threading.Event()
+        connect_error = []
         cmd_prefix = f"{self.base}/cmd/"
 
         def on_connect(client, userdata, flags, reason_code, properties):
             if reason_code == 0:
-                self.connected = True
-                self.active_link = ep.get("name", "MQTT")
-                self.active_broker = f"{ep['host']}:{ep['port']}"
-                self.active_reason = reason
+                old_cli = None
+                with self.client_lock:
+                    if self.sleeping or self.stop_event.is_set() or self._stopping:
+                        return
+                    if keep_existing:
+                        if self.client is not client:
+                            if candidate_cancelled.is_set():
+                                return
+                            old_cli = self.client
+                            self.client = client
+                    elif self.client is not client:
+                        return
+                    self.connected = True
+                    self._active_ep = ep
+                    self.active_link = ep.get("name", "MQTT")
+                    self.active_broker = f"{ep['host']}:{ep['port']}"
+                    self.active_reason = reason
+                if ep is self.primary:
+                    self._cached_ip_ts = None
+                if old_cli is not None and old_cli is not client:
+                    self._stop_client_obj(old_cli)
                 log(f"MQTT connected via {self.active_link} ({self.active_broker}, {reason})")
                 client.subscribe(f"{cmd_prefix}#", qos=1)
                 client.publish(f"{self.base}/availability", "online", qos=1, retain=True)
@@ -755,10 +826,19 @@ class MacHADaemon:
                 ready.set()
             else:
                 log(f"MQTT connect rejected ({ep.get('name')}): {reason_code}")
+                with self.client_lock:
+                    if self.client is client:
+                        self.connected = False
+                if not ready.is_set():
+                    connect_error.append(reason_code)
+                    ready.set()
 
         def on_disconnect(client, userdata, flags, reason_code, properties):
-            self.connected = False
-            if not self.sleeping and not self.stop_event.is_set():
+            with self.client_lock:
+                if self.client is not client:
+                    return
+                self.connected = False
+            if not self.sleeping and not self.stop_event.is_set() and not self._stopping:
                 log(f"MQTT disconnected ({ep.get('name')}): rc={reason_code}")
                 self.refresh_event.set()
 
@@ -766,6 +846,8 @@ class MacHADaemon:
             if not msg.topic.startswith(cmd_prefix):
                 return
             cmd = msg.topic[len(cmd_prefix):]
+            if not self.controls.get(cmd, False):
+                return
             payload = msg.payload.decode("utf-8", errors="replace").strip()
             threading.Thread(target=self._handle_command, args=(cmd, payload), daemon=True).start()
 
@@ -773,21 +855,41 @@ class MacHADaemon:
         cli.on_disconnect = on_disconnect
         cli.on_message = on_message
 
-        with self.client_lock:
-            self.client = cli
+        if not keep_existing:
+            with self.client_lock:
+                self.client = cli
         try:
             cli.connect(ep["host"], int(ep["port"]), keepalive=60)
             cli.loop_start()
         except Exception as exc:
             log(f"MQTT connect failed ({ep.get('name')} {ep['host']}:{ep['port']}): {exc}")
-            self._disconnect_client()
+            with self.client_lock:
+                candidate_cancelled.set()
+                if not keep_existing and self.client is cli:
+                    self.client = None
+                    self.connected = False
+                    self._active_ep = None
+            self._stop_client_obj(cli)
             return False
 
-        if not ready.wait(timeout=8.0):
-            log(f"MQTT connect timed out ({ep.get('name')})")
-            self._disconnect_client()
+        if not ready.wait(timeout=8.0) or connect_error:
+            with self.client_lock:
+                candidate_cancelled.set()
+                if not keep_existing and self.client is cli:
+                    self.client = None
+                    self.connected = False
+                    self._active_ep = None
+            if not connect_error:
+                log(f"MQTT connect timed out ({ep.get('name')})")
+            self._stop_client_obj(cli)
             return False
         return True
+
+    def _try_failback_to_primary(self):
+        if tcp_reachable(self.primary["host"], self.primary["port"], timeout=1.5):
+            log("LAN broker reachable again -> switching back to primary")
+            return self._connect_endpoint(self.primary, self.tr["reason_lan_back"], keep_existing=True)
+        return False
 
     def _choose_and_connect(self, reason):
         if tcp_reachable(self.primary["host"], self.primary["port"], timeout=1.5):
@@ -803,14 +905,47 @@ class MacHADaemon:
             if not self.connected or self.sleeping:
                 return
             data = self.native.sample()
-            data.pop("_ok", None)
+            ok = data.pop("_ok", None) or {}
+            pwr_keys = ("cpu_power", "gpu_power", "ane_power", "dram_power", "ecpu_power", "pcpu_power")
+            if ok.get("pwr"):
+                self._last_power = {k: data[k] for k in pwr_keys if k in data}
+            elif self._last_power:
+                data.update(self._last_power)
+            else:
+                for k in pwr_keys:
+                    data.pop(k, None)
+            if "sys_w" in ok and not ok.get("sys_w"):
+                data.pop("system_power", None)
+            if "pdtr" in ok and not ok.get("pdtr"):
+                data.pop("adapter_dc_power", None)
+            if "cpu_t" in ok and not ok.get("cpu_t"):
+                data.pop("cpu_temp", None)
+                data.pop("cpu_temp_max", None)
+            if "gpu_t" in ok and not ok.get("gpu_t"):
+                data.pop("gpu_temp", None)
+            if "skin_t" in ok and not ok.get("skin_t"):
+                data.pop("skin_temp", None)
+            if "bat_t" in ok and not ok.get("bat_t"):
+                data.pop("battery_temp", None)
+            if "bat_p" in ok and not ok.get("bat_p"):
+                data.pop("battery_power", None)
+            if data.get("brightness", 0) < 0:
+                data.pop("brightness", None)
+            if data.get("volume", 0) < 0:
+                data.pop("volume", None)
+
             now = time.monotonic()
             if now - self._last_avail_ts >= 60.0:
                 self._pub(f"{self.base}/availability", "online", qos=0, retain=True)
                 self._last_avail_ts = now
-            if not self._cached_ip or (now - self._cached_ip_ts >= 60.0):
-                self._cached_ip = get_lan_ip(self.primary["host"], self.primary["port"])
-                self._cached_ip_ts = now
+
+            if self._on_fallback():
+                ip_val = ""
+            else:
+                if self._cached_ip_ts is None or (now - self._cached_ip_ts >= 60.0):
+                    self._cached_ip = get_lan_ip(self.primary["host"], self.primary["port"])
+                    self._cached_ip_ts = now
+                ip_val = self._cached_ip
             if self.has_battery:
                 self.on_ac = bool(data.get("external_connected", self.on_ac))
             else:
@@ -821,7 +956,7 @@ class MacHADaemon:
             data["mqtt_broker"] = self.active_broker
             data["mqtt_reason"] = self.active_reason
             data["poll_interval_s"] = interval
-            data["ip"] = self._cached_ip
+            data["ip"] = ip_val
             data["macos"] = self.sw_version
             with self.state_lock:
                 self.last_state = dict(data)
@@ -901,12 +1036,14 @@ class MacHADaemon:
         if not os.path.exists(self.powerwatch_bin):
             log("powerwatch binary missing; sleep/power-source listener disabled")
             return
-        while not self.stop_event.is_set():
+        while not self.stop_event.is_set() and not self._stopping:
+            proc = None
             try:
                 proc = subprocess.Popen(
                     [self.powerwatch_bin],
+                    stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
                     text=True,
                     bufsize=1,
                 )
@@ -927,26 +1064,75 @@ class MacHADaemon:
                         self.refresh_event.set()
                     elif ev == "WILL_SLEEP":
                         log("System entering sleep -> publishing offline & disconnecting")
+                        self._sleep_cmd_deadline = None
                         self.sleeping = True
                         self.publish_offline_blocking()
                         self._disconnect_client()
+                        if proc.stdin is not None:
+                            try:
+                                proc.stdin.write("ACK_SLEEP\n")
+                                proc.stdin.flush()
+                            except OSError:
+                                pass
                     elif ev == "DID_WAKE":
                         log("System woke up -> resetting baselines & reconnecting")
+                        self._sleep_cmd_deadline = None
                         self.native.reset_baselines()
                         self.sleeping = False
                         self.wake_event.set()
-                    if self.stop_event.is_set():
+                    elif ev:
+                        log(f"powerwatch: {ev}")
+                    if self.stop_event.is_set() or self._stopping:
                         break
-                proc.wait(timeout=2)
             except Exception as exc:
                 log(f"powerwatch error: {exc}")
-            if not self.stop_event.is_set():
+            finally:
+                self.powerwatch_proc = None
+                if proc is not None:
+                    for pipe in (proc.stdin, proc.stdout):
+                        if pipe is not None:
+                            try:
+                                pipe.close()
+                            except OSError:
+                                pass
+                    if proc.poll() is None:
+                        try:
+                            proc.terminate()
+                        except OSError:
+                            pass
+                        try:
+                            proc.wait(timeout=1.5)
+                        except subprocess.TimeoutExpired:
+                            try:
+                                proc.kill()
+                            except OSError:
+                                pass
+                            try:
+                                proc.wait(timeout=2.0)
+                            except subprocess.TimeoutExpired:
+                                pass
+                    else:
+                        try:
+                            rc = proc.wait(timeout=0.5)
+                            if rc not in (0, None) and not self.stop_event.is_set() and not self._stopping:
+                                log(f"powerwatch exited rc={rc}")
+                        except subprocess.TimeoutExpired:
+                            pass
+            if not self.stop_event.is_set() and not self._stopping:
                 self.stop_event.wait(3.0)
 
+    def _on_signal(self, signum, frame):
+        self._stop_signal = signum
+        self._stopping = True
+
     def shutdown(self, signum=None, frame=None):
-        if self.stop_event.is_set():
-            return
-        log(f"Shutting down (signal={signum})")
+        with self._shutdown_lock:
+            if self._shutdown_done:
+                return
+            self._shutdown_done = True
+        sig = signum if signum is not None else self._stop_signal
+        log(f"Shutting down (signal={sig})")
+        self._stopping = True
         self.stop_event.set()
         self.wake_event.set()
         self.refresh_event.set()
@@ -962,10 +1148,23 @@ class MacHADaemon:
                 os.unlink(self.status_socket_path)
         except OSError:
             pass
-        if self.powerwatch_proc is not None:
+        proc = self.powerwatch_proc
+        if proc is not None:
             try:
-                self.powerwatch_proc.terminate()
+                proc.terminate()
             except Exception:
+                pass
+        pw_thread = self._pw_thread
+        if pw_thread is not None and pw_thread is not threading.current_thread():
+            pw_thread.join(timeout=2.5)
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
                 pass
         try:
             self.native.cleanup()
@@ -973,55 +1172,109 @@ class MacHADaemon:
             pass
 
     def run(self):
-        signal.signal(signal.SIGTERM, self.shutdown)
-        signal.signal(signal.SIGINT, self.shutdown)
+        prev_sigterm = signal.signal(signal.SIGTERM, self._on_signal)
+        prev_sigint = signal.signal(signal.SIGINT, self._on_signal)
+        wake_r, wake_w = os.pipe()
+        os.set_blocking(wake_w, False)
+        prev_wakeup_fd = signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
 
-        threading.Thread(target=self._powerwatch_loop, daemon=True).start()
+        def _wake_listener():
+            try:
+                while True:
+                    data = os.read(wake_r, 1)
+                    if not data:
+                        break
+                    if self._stopping:
+                        self.stop_event.set()
+                        self.wake_event.set()
+                        self.refresh_event.set()
+                        break
+            except OSError:
+                pass
+
+        wake_thread = threading.Thread(target=_wake_listener, daemon=True)
+        wake_thread.start()
+
+        self._pw_thread = threading.Thread(target=self._powerwatch_loop, daemon=True)
+        self._pw_thread.start()
         threading.Thread(target=self._status_socket_loop, daemon=True).start()
 
         last_lan_probe = time.monotonic()
         last_tick = 0.0
+        first_connect = True
 
         log("apple-silicon-ha-mqtt started")
-        while not self.stop_event.is_set():
-            if self.sleeping:
-                self.wake_event.wait(timeout=5.0)
-                self.wake_event.clear()
-                continue
-
-            if not self.connected:
-                if not self._choose_and_connect(self.tr["reason_reconnect"]):
-                    log("No MQTT broker reachable; retrying in 10s")
-                    self.stop_event.wait(10.0)
+        try:
+            while not self.stop_event.is_set() and not self._stopping:
+                if self.sleeping:
+                    deadline = self._sleep_cmd_deadline
+                    wait_t = 5.0
+                    if deadline is not None:
+                        rem = deadline - time.monotonic()
+                        if rem <= 0:
+                            log("Power command did not trigger system sleep within timeout; resuming MQTT")
+                            self.sleeping = False
+                            self._sleep_cmd_deadline = None
+                            self.refresh_event.set()
+                            continue
+                        wait_t = min(5.0, rem)
+                    self.wake_event.wait(timeout=wait_t)
+                    self.wake_event.clear()
                     continue
-                last_lan_probe = time.monotonic()
-                last_tick = 0.0
 
-            now = time.monotonic()
-            if self.fallback and self.active_link == self.fallback.get("name"):
-                if now - last_lan_probe >= self.lan_probe_interval:
-                    last_lan_probe = now
-                    if tcp_reachable(self.primary["host"], self.primary["port"], timeout=1.5):
-                        log("LAN broker reachable again -> switching back to primary")
-                        self._connect_endpoint(self.primary, self.tr["reason_lan_back"])
+                if not self.connected:
+                    reason = self.tr["reason_start"] if first_connect else self.tr["reason_reconnect"]
+                    if not self._choose_and_connect(reason):
+                        log("No MQTT broker reachable; retrying in 10s")
+                        if not self._stopping:
+                            self.stop_event.wait(10.0)
                         continue
+                    first_connect = False
+                    last_lan_probe = time.monotonic()
+                    last_tick = 0.0
+                    continue
 
-            interval = self.ac_interval if self.on_ac else self.battery_interval
-            if self.refresh_event.is_set() or (now - last_tick >= interval):
-                self.refresh_event.clear()
-                last_tick = time.monotonic()
-                try:
-                    self.collect_and_publish()
-                except Exception as exc:
-                    log(f"Telemetry error: {exc}")
+                now = time.monotonic()
+                if self._on_fallback():
+                    if now - last_lan_probe >= self.lan_probe_interval:
+                        last_lan_probe = now
+                        if self._try_failback_to_primary():
+                            last_tick = 0.0
+                            continue
 
-            now = time.monotonic()
-            interval = self.ac_interval if self.on_ac else self.battery_interval
-            wait_sec = max(0.2, (last_tick + interval) - now)
-            if self.fallback and self.active_link == self.fallback.get("name"):
-                probe_wait = max(0.2, (last_lan_probe + self.lan_probe_interval) - now)
-                wait_sec = min(wait_sec, probe_wait)
-            self.refresh_event.wait(timeout=wait_sec)
+                interval = self.ac_interval if self.on_ac else self.battery_interval
+                if self.refresh_event.is_set() or (now - last_tick >= interval):
+                    self.refresh_event.clear()
+                    last_tick = time.monotonic()
+                    try:
+                        self.collect_and_publish()
+                    except Exception as exc:
+                        log(f"Telemetry error: {exc}")
+
+                now = time.monotonic()
+                interval = self.ac_interval if self.on_ac else self.battery_interval
+                wait_sec = max(0.2, (last_tick + interval) - now)
+                if self._on_fallback():
+                    probe_wait = max(0.2, (last_lan_probe + self.lan_probe_interval) - now)
+                    wait_sec = min(wait_sec, probe_wait)
+                self.refresh_event.wait(timeout=wait_sec)
+        finally:
+            try:
+                signal.set_wakeup_fd(prev_wakeup_fd)
+            except (ValueError, OSError):
+                pass
+            try:
+                os.close(wake_w)
+            except OSError:
+                pass
+            wake_thread.join(timeout=1.0)
+            try:
+                os.close(wake_r)
+            except OSError:
+                pass
+            signal.signal(signal.SIGTERM, prev_sigterm)
+            signal.signal(signal.SIGINT, prev_sigint)
+            self.shutdown(signum=self._stop_signal)
 
         log("apple-silicon-ha-mqtt stopped")
 
