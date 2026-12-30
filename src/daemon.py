@@ -799,6 +799,9 @@ class MacHADaemon:
                 old_cli = None
                 with self.client_lock:
                     if self.sleeping or self.stop_event.is_set() or self._stopping:
+                        if not ready.is_set():
+                            connect_error.append("cancelled")
+                            ready.set()
                         return
                     if keep_existing:
                         if self.client is not client:
@@ -875,7 +878,7 @@ class MacHADaemon:
         if not ready.wait(timeout=8.0) or connect_error:
             with self.client_lock:
                 candidate_cancelled.set()
-                if not keep_existing and self.client is cli:
+                if self.client is cli:
                     self.client = None
                     self.connected = False
                     self._active_ep = None
