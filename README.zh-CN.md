@@ -19,7 +19,7 @@
 
 - `daemon.py`：瞬时 CPU 0.0%，启动后新增累计 CPU 0.63 秒（约单个能效核 0.25%），RSS 22.7 MB。
 - `apple-silicon-ha-powerwatch`：累计 CPU 0.02 秒，RSS 5.2 MB。
-- `AppleSiliconHaBar.app`（可选）：应用包 1.5 MB（二进制 362 KB），刚启动未开设置窗时 RSS 36.9 MB，菜单和设置窗关闭时无任何定时器运行。
+- `AppleSiliconHaBar.app`（可选）：应用包 1.5 MB（二进制 362 KB），刚启动时 RSS 36.9 MB，关掉设置窗稳定后回落到 27.7 MB RSS / 0.0% CPU（菜单和设置窗关闭时无任何定时器运行）。
 
 ## 环境要求
 
@@ -152,8 +152,13 @@ Apple Silicon 只支持从休眠状态通过 WoL 唤醒，不支持彻底关机�
 
 ## 更新记录
 
+- **v0.2.1**（2026-12-31）：将 `AppIcon.icns` 与 `trayTemplate` 图标更换为极简「单线心跳」纯矢量样式（浅灰石色底 + 炭黑折线 + 绿点端点，与 [win-lhm-ha-mqtt](https://github.com/KSLengYu/win-lhm-ha-mqtt) 共用）；补充姊妹仓库链接。
 - **v0.2**（2026-12-31）：`daemon.py` 新增只读 `status.sock`（`0600`）；新增可选原生 AppKit 菜单栏工具 **AppleSiliconHaBar.app**（应用包 1.5 MB、二进制 362 KB、4 个标签页、原生 MQTT CONNECT/CONNACK 测试、独立 `AppIcon.icns` 与 1x/2x `trayTemplate` 图标）；`install.sh` 支持 `--with-menubar`，`uninstall.sh` 同步清理菜单栏组件。
 - **v0.1**：初版 Apple Silicon 低功耗 MQTT 守护进程，包含 `libmac_native.dylib` 和 `apple-silicon-ha-powerwatch`。
+
+## 相关仓库
+
+- Windows 姊妹仓库（共用图标与 MQTT 约定）：[KSLengYu/win-lhm-ha-mqtt](https://github.com/KSLengYu/win-lhm-ha-mqtt)
 
 ## 许可
 

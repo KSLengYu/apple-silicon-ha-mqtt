@@ -19,7 +19,7 @@ Tested on MacBook Pro 16" (M1 Pro, 16 GB RAM, macOS 26.6.2) over 4 min 17 s incl
 
 - `daemon.py`: 0.0% instantaneous CPU, 0.63 s delta CPU after startup (~0.25% of one E-core), 22.7 MB RSS.
 - `apple-silicon-ha-powerwatch`: 0.02 s total CPU, 5.2 MB RSS.
-- `AppleSiliconHaBar.app` (optional): 1.5 MB bundle (362 KB binary), 36.9 MB RSS on startup before opening settings, 0 timers running when the menu and settings window are closed.
+- `AppleSiliconHaBar.app` (optional): 1.5 MB bundle (362 KB binary), 36.9 MB RSS on startup, 27.7 MB RSS / 0.0% CPU settled with the settings window closed (0 timers running when menu and window are closed).
 
 ## Requirements
 
@@ -152,8 +152,13 @@ See `examples/lovelace-card.yaml` for a Home Assistant Sections grid card that h
 
 ## Changelog
 
+- **v0.2.1** (2026-12-31): Switched `AppIcon.icns` and `trayTemplate` icons to a minimal single-line ECG + green status dot design (pure CoreGraphics vector, shared with [win-lhm-ha-mqtt](https://github.com/KSLengYu/win-lhm-ha-mqtt)); added companion repo link.
 - **v0.2** (2026-12-31): Added read-only `status.sock` (`0600`) to `daemon.py`; added optional native AppKit **AppleSiliconHaBar.app** (1.5 MB bundle, 362 KB binary, 4 tabs, native MQTT CONNECT/CONNACK tester, separate `AppIcon.icns` and 1x/2x `trayTemplate` icons); added `--with-menubar` flag to `install.sh` and cleanup to `uninstall.sh`.
 - **v0.1**: Initial Apple Silicon low-power MQTT daemon with `libmac_native.dylib` and `apple-silicon-ha-powerwatch`.
+
+## Related
+
+- Windows companion (same icon and MQTT conventions): [KSLengYu/win-lhm-ha-mqtt](https://github.com/KSLengYu/win-lhm-ha-mqtt)
 
 ## License
 
