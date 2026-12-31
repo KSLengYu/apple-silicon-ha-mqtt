@@ -193,8 +193,15 @@ class NativeBridge:
 
 
 class MacHADaemon:
-    def __init__(self, cfg):
+    def __init__(self, cfg, config_path=DEFAULT_CONFIG_PATH):
         self.cfg = cfg
+        self.config_path = os.path.abspath(os.path.expanduser(config_path))
+        self.status_socket_path = os.path.join(os.path.dirname(self.config_path), "status.sock")
+        self._status_sock = None
+        self.state_lock = threading.Lock()
+        self.last_state = {}
+        self.last_publish_ts = 0.0
+        self.entity_count = 0
         lang = str(cfg.get("language", "en")).lower()
         self.tr = LABELS["zh" if lang.startswith("zh") else "en"]
 
@@ -637,6 +644,7 @@ class MacHADaemon:
         for comp, obj_id, cfg in ents:
             topic = f"{self.prefix}/{comp}/{self.device_id}/{obj_id}/config"
             self._pub(topic, json.dumps(cfg, ensure_ascii=False), qos=1, retain=True)
+        self.entity_count = len(ents)
         log(f"Published {len(ents)} HA MQTT Discovery entities")
 
     def _is_duplicate_cmd(self, cmd, payload):
@@ -810,7 +818,79 @@ class MacHADaemon:
             data["poll_interval_s"] = interval
             data["ip"] = self._cached_ip
             data["macos"] = self.sw_version
+            with self.state_lock:
+                self.last_state = dict(data)
+                self.last_publish_ts = time.time()
             self._pub(f"{self.base}/state", json.dumps(data, ensure_ascii=False), qos=0, retain=True)
+
+    def _status_payload(self):
+        with self.state_lock:
+            telemetry = dict(self.last_state)
+            last_ts = self.last_publish_ts
+        return json.dumps(
+            {
+                "pid": os.getpid(),
+                "device_name": self.device_name,
+                "device_id": self.device_id,
+                "base_topic": self.base,
+                "connected": self.connected,
+                "active_link": self.active_link or "",
+                "active_broker": self.active_broker,
+                "active_reason": self.active_reason,
+                "on_ac": self.on_ac,
+                "poll_interval_s": int(self.ac_interval if self.on_ac else self.battery_interval),
+                "entity_count": self.entity_count,
+                "last_publish_ts": last_ts,
+                "telemetry": telemetry,
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+
+    def _status_socket_loop(self):
+        sock_path = self.status_socket_path
+        try:
+            os.makedirs(os.path.dirname(sock_path), mode=0o700, exist_ok=True)
+            if os.path.exists(sock_path):
+                os.unlink(sock_path)
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(sock_path)
+            os.chmod(sock_path, 0o600)
+            srv.listen(4)
+            srv.settimeout(1.0)
+            self._status_sock = srv
+        except OSError as exc:
+            log(f"status socket disabled: {exc}")
+            return
+
+        try:
+            while not self.stop_event.is_set():
+                try:
+                    conn, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                try:
+                    conn.settimeout(1.0)
+                    conn.sendall(self._status_payload())
+                except OSError:
+                    pass
+                finally:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+        finally:
+            try:
+                srv.close()
+            except OSError:
+                pass
+            self._status_sock = None
+            try:
+                if os.path.exists(sock_path):
+                    os.unlink(sock_path)
+            except OSError:
+                pass
 
     def _powerwatch_loop(self):
         if not os.path.exists(self.powerwatch_bin):
@@ -867,6 +947,16 @@ class MacHADaemon:
         self.refresh_event.set()
         self.publish_offline_blocking()
         self._disconnect_client()
+        if self._status_sock is not None:
+            try:
+                self._status_sock.close()
+            except OSError:
+                pass
+        try:
+            if os.path.exists(self.status_socket_path):
+                os.unlink(self.status_socket_path)
+        except OSError:
+            pass
         if self.powerwatch_proc is not None:
             try:
                 self.powerwatch_proc.terminate()
@@ -882,6 +972,7 @@ class MacHADaemon:
         signal.signal(signal.SIGINT, self.shutdown)
 
         threading.Thread(target=self._powerwatch_loop, daemon=True).start()
+        threading.Thread(target=self._status_socket_loop, daemon=True).start()
 
         last_lan_probe = time.monotonic()
         last_tick = 0.0
@@ -938,9 +1029,10 @@ def main():
         help="Path to config.json",
     )
     args = parser.parse_args()
-    with open(os.path.expanduser(args.config), "r", encoding="utf-8") as f:
+    cfg_path = os.path.expanduser(args.config)
+    with open(cfg_path, "r", encoding="utf-8") as f:
         cfg = json.load(f)
-    daemon = MacHADaemon(cfg)
+    daemon = MacHADaemon(cfg, config_path=cfg_path)
     daemon.run()
 
 

@@ -19,6 +19,7 @@
 
 - `daemon.py`：瞬时 CPU 0.0%，启动后新增累计 CPU 0.63 秒（约单个能效核 0.25%），RSS 22.7 MB。
 - `apple-silicon-ha-powerwatch`：累计 CPU 0.02 秒，RSS 5.2 MB。
+- `AppleSiliconHaBar.app`（可选）：应用包 1.5 MB（二进制 362 KB），刚启动未开设置窗时 RSS 36.9 MB，菜单和设置窗关闭时无任何定时器运行。
 
 ## 环境要求
 
@@ -45,6 +46,29 @@ launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/io.github.apple-silico
 ```
 
 日志在 `~/Library/Logs/apple-silicon-ha-mqtt.log`。
+
+## 可选菜单栏工具
+
+`menubar/` 提供 **AppleSiliconHaBar.app**，直接用系统 `swiftc` 编译原生 AppKit，不需要 Xcode 工程、Electron 或第三方库。后台 `launchd` 守护进程保持独立运行。
+
+安装守护进程和菜单栏应用：
+
+```bash
+./install.sh --with-menubar
+```
+
+已有环境单独编译安装菜单栏：
+
+```bash
+./menubar/build-menubar.sh --install --autostart
+```
+
+包含以下内容：
+
+- 通过本地只读 `status.sock`（权限 `0600`，不写盘）读取实时数据，展示在菜单栏下拉菜单和总览页。
+- 4 个原生标签页：总览与服务（启动/停止/重启、开机自启）、MQTT 与采样（主备链路配置与原生 MQTT v3.1.1 CONNECT/CONNACK 测试）、远程控制（9 项开关）、运行日志（尾部 200 行与自动跟随）。
+- 保存配置时原子写入并保持 `0600` 权限，保留未修改的其他 JSON 字段。
+- 支持通过启动参数（`--config`、`--label`、`--plist`、`--log`、`--status-socket`）、`Info.plist`（`ASHAProfile*`）或 `~/.config/apple-silicon-ha-mqtt/menubar-profile.json` 指定自定义路径。
 
 ## 配置说明
 
@@ -121,8 +145,15 @@ Apple Silicon 只支持从休眠状态通过 WoL 唤醒，不支持彻底关机�
 - 仅支持 Apple Silicon，不支持 Intel Mac。
 - 用到了 macOS 私有接口（`libIOReport.dylib`、`DisplayServices.framework`、`login.framework` 的 `SACLockScreenImmediate` 以及 `IOHIDEventSystemClient` 回退），后续 macOS 大版本升级可能影响部分指标或控制。
 - 目前只在 MacBook Pro 16"（M1 Pro，macOS 26.6.2）完成真机实测；M2–M6+ 依赖动态 `IOReport` 通道前缀、`AGXAccelerator`/`IOAccelerator` 回退、扩展 SMC 键表和 `IOHID` 热敏回退（`tdie`、`eACC`/`pACC`/`SOC`/`GPU MTR Temp`），尚未在 M5/M6 真机验证。
+- 编译菜单栏需要 macOS 13 及以上与 Xcode 命令行工具里的 `swiftc`。
+- 刘海屏机型菜单栏图标挤满时，新图标可能被刘海遮挡；直接运行 `open ~/Applications/AppleSiliconHaBar.app` 会通过单实例保护唤醒设置窗口。
 - 如果网络直接掉线且没收到 TCP RST，需要等 MQTT 60 秒 keepalive 超时后才会切到 `fallback`（普通断 Wi-Fi 通常几秒内触发）。
-- 未签名，不支持上架 Mac App Store。
+- 仅本地 ad-hoc 签名，不支持上架 Mac App Store。
+
+## 更新记录
+
+- **v0.2**（2026-12-31）：`daemon.py` 新增只读 `status.sock`（`0600`）；新增可选原生 AppKit 菜单栏工具 **AppleSiliconHaBar.app**（应用包 1.5 MB、二进制 362 KB、4 个标签页、原生 MQTT CONNECT/CONNACK 测试、独立 `AppIcon.icns` 与 1x/2x `trayTemplate` 图标）；`install.sh` 支持 `--with-menubar`，`uninstall.sh` 同步清理菜单栏组件。
+- **v0.1**：初版 Apple Silicon 低功耗 MQTT 守护进程，包含 `libmac_native.dylib` 和 `apple-silicon-ha-powerwatch`。
 
 ## 许可
 

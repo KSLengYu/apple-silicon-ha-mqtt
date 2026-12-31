@@ -19,6 +19,7 @@ Tested on MacBook Pro 16" (M1 Pro, 16 GB RAM, macOS 26.6.2) over 4 min 17 s incl
 
 - `daemon.py`: 0.0% instantaneous CPU, 0.63 s delta CPU after startup (~0.25% of one E-core), 22.7 MB RSS.
 - `apple-silicon-ha-powerwatch`: 0.02 s total CPU, 5.2 MB RSS.
+- `AppleSiliconHaBar.app` (optional): 1.5 MB bundle (362 KB binary), 36.9 MB RSS on startup before opening settings, 0 timers running when the menu and settings window are closed.
 
 ## Requirements
 
@@ -45,6 +46,29 @@ launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/io.github.apple-silico
 ```
 
 Logs go to `~/Library/Logs/apple-silicon-ha-mqtt.log`.
+
+## Optional Menu Bar App
+
+`menubar/` builds **AppleSiliconHaBar.app**, a native AppKit companion compiled with system `swiftc` (no Xcode project, no Electron, no third-party dependencies). The headless `launchd` daemon stays separate.
+
+Install both the daemon and menu bar app:
+
+```bash
+./install.sh --with-menubar
+```
+
+Or build and install only the menu bar app on an existing setup:
+
+```bash
+./menubar/build-menubar.sh --install --autostart
+```
+
+What it provides:
+
+- Live telemetry in the menu bar dropdown and Overview tab over a local read-only `status.sock` (`0600`, zero disk writes).
+- Four native tabs: Overview (start/stop/restart, login items), MQTT & Polling (primary LAN + fallback TLS forms with native MQTT v3.1.1 CONNECT/CONNACK test), Controls (9 checkboxes matching `controls`), and Logs (200-line tail with auto-follow).
+- Saves config atomically with `0600` permissions while preserving unknown JSON keys.
+- Supports custom paths via CLI flags (`--config`, `--label`, `--plist`, `--log`, `--status-socket`), `Info.plist` keys (`ASHAProfile*`), or `~/.config/apple-silicon-ha-mqtt/menubar-profile.json`.
 
 ## Configuration
 
@@ -121,8 +145,15 @@ See `examples/lovelace-card.yaml` for a Home Assistant Sections grid card that h
 - Apple Silicon only; Intel Macs are not supported.
 - Uses private macOS interfaces (`libIOReport.dylib`, `DisplayServices.framework`, `SACLockScreenImmediate` from `login.framework`, and `IOHIDEventSystemClient` fallback), so future major macOS updates can break individual sensors or actions.
 - Directly hardware-tested on MacBook Pro 16" (M1 Pro, macOS 26.6.2). M2-M6+ rely on dynamic `IOReport` channel prefix matching, `AGXAccelerator`/`IOAccelerator` lookup, expanded SMC key tables, and `IOHID` thermal fallback (`tdie`, `eACC`/`pACC`/`SOC`/`GPU MTR Temp`), and have not been hardware-tested on M5/M6 yet.
-- `apple-silicon-ha-mqtt` is not code-signed or sandboxed for App Store distribution.
+- `apple-silicon-ha-mqtt` and `AppleSiliconHaBar.app` are ad-hoc signed and not sandboxed for Mac App Store distribution.
+- Building `AppleSiliconHaBar.app` requires `swiftc` from Xcode Command Line Tools and macOS 13 or later.
+- On notched MacBooks with a crowded menu bar, macOS may place the new status item behind the notch; run `open ~/Applications/AppleSiliconHaBar.app` directly (single-instance guard brings up the settings window).
 - If the network drops abruptly without a TCP RST, MQTT disconnect detection relies on the 60 s keepalive timeout before switching to `fallback`.
+
+## Changelog
+
+- **v0.2** (2026-12-31): Added read-only `status.sock` (`0600`) to `daemon.py`; added optional native AppKit **AppleSiliconHaBar.app** (1.5 MB bundle, 362 KB binary, 4 tabs, native MQTT CONNECT/CONNACK tester, separate `AppIcon.icns` and 1x/2x `trayTemplate` icons); added `--with-menubar` flag to `install.sh` and cleanup to `uninstall.sh`.
+- **v0.1**: Initial Apple Silicon low-power MQTT daemon with `libmac_native.dylib` and `apple-silicon-ha-powerwatch`.
 
 ## License
 

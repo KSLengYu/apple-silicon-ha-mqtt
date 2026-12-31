@@ -11,6 +11,21 @@ PYTHON_BIN="$(command -v python3 || true)"
 [[ -n "${PYTHON_BIN}" ]] || { echo "Error: python3 not found." >&2; exit 1; }
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WITH_MENUBAR=0
+for arg in "$@"; do
+  case "${arg}" in
+    --with-menubar) WITH_MENUBAR=1 ;;
+    -h|--help)
+      echo "Usage: $0 [--with-menubar]"
+      exit 0
+      ;;
+    *)
+      echo "Unknown flag: ${arg}" >&2
+      exit 1
+      ;;
+  esac
+done
+
 INSTALL_DIR="${HOME}/.local/share/apple-silicon-ha-mqtt"
 CONFIG_DIR="${HOME}/.config/apple-silicon-ha-mqtt"
 CONFIG_FILE="${CONFIG_DIR}/config.json"
@@ -102,4 +117,14 @@ else
     launchctl bootstrap "gui/${UID_NUM}" "${PLIST_FILE}"
   fi
   echo "Service started. Logs: ${LOG_FILE}"
+fi
+
+if [[ "${WITH_MENUBAR}" -eq 1 ]]; then
+  if command -v swiftc >/dev/null 2>&1; then
+    "${REPO_DIR}/menubar/build-menubar.sh" --install --autostart
+  else
+    echo "Warning: swiftc not found; skipping AppleSiliconHaBar build." >&2
+  fi
+else
+  echo "Optional menu bar app: ./install.sh --with-menubar (or ./menubar/build-menubar.sh --install)"
 fi

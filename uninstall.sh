@@ -7,6 +7,16 @@ PLIST_FILE="${HOME}/Library/LaunchAgents/io.github.apple-silicon-ha-mqtt.plist"
 LABEL="io.github.apple-silicon-ha-mqtt"
 UID_NUM="$(id -u)"
 
+MENUBAR_LABEL="io.github.apple-silicon-ha-mqtt.menubar"
+MENUBAR_PLIST="${HOME}/Library/LaunchAgents/${MENUBAR_LABEL}.plist"
+MENUBAR_APP="${HOME}/Applications/AppleSiliconHaBar.app"
+
+if launchctl print "gui/${UID_NUM}/${MENUBAR_LABEL}" >/dev/null 2>&1; then
+  launchctl bootout "gui/${UID_NUM}/${MENUBAR_LABEL}" || true
+fi
+rm -f "${MENUBAR_PLIST}"
+rm -rf "${MENUBAR_APP}"
+
 if launchctl print "gui/${UID_NUM}/${LABEL}" >/dev/null 2>&1; then
   launchctl bootout "gui/${UID_NUM}/${LABEL}" || true
 fi
