@@ -152,6 +152,7 @@ Apple Silicon 只支持从休眠状态通过 WoL 唤醒，不支持彻底关机�
 
 ## 更新记录
 
+- **v0.2.2**（2026-12-31）：常规上报顺带每 60 秒重发一次 retained `availability = online`（不增加额外唤醒），避免云端 MQTT 桥接抖动或重启后 Home Assistant 一直停在离线状态。
 - **v0.2.1**（2026-12-31）：将 `AppIcon.icns` 与 `trayTemplate` 图标更换为极简「单线心跳」纯矢量样式（浅灰石色底 + 炭黑折线 + 绿点端点，与 [win-lhm-ha-mqtt](https://github.com/KSLengYu/win-lhm-ha-mqtt) 共用）；补充姊妹仓库链接。
 - **v0.2**（2026-12-31）：`daemon.py` 新增只读 `status.sock`（`0600`）；新增可选原生 AppKit 菜单栏工具 **AppleSiliconHaBar.app**（应用包 1.5 MB、二进制 362 KB、4 个标签页、原生 MQTT CONNECT/CONNACK 测试、独立 `AppIcon.icns` 与 1x/2x `trayTemplate` 图标）；`install.sh` 支持 `--with-menubar`，`uninstall.sh` 同步清理菜单栏组件。
 - **v0.1**：初版 Apple Silicon 低功耗 MQTT 守护进程，包含 `libmac_native.dylib` 和 `apple-silicon-ha-powerwatch`。

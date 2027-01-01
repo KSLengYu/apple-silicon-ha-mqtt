@@ -276,6 +276,7 @@ class MacHADaemon:
 
         self._cached_ip = ""
         self._cached_ip_ts = 0.0
+        self._last_avail_ts = 0.0
 
         log(
             f"Initialized device={self.device_id} base_topic={self.base} "
@@ -748,6 +749,7 @@ class MacHADaemon:
                 log(f"MQTT connected via {self.active_link} ({self.active_broker}, {reason})")
                 client.subscribe(f"{cmd_prefix}#", qos=1)
                 client.publish(f"{self.base}/availability", "online", qos=1, retain=True)
+                self._last_avail_ts = time.monotonic()
                 self.publish_discovery()
                 self.refresh_event.set()
                 ready.set()
@@ -803,6 +805,9 @@ class MacHADaemon:
             data = self.native.sample()
             data.pop("_ok", None)
             now = time.monotonic()
+            if now - self._last_avail_ts >= 60.0:
+                self._pub(f"{self.base}/availability", "online", qos=0, retain=True)
+                self._last_avail_ts = now
             if not self._cached_ip or (now - self._cached_ip_ts >= 60.0):
                 self._cached_ip = get_lan_ip(self.primary["host"], self.primary["port"])
                 self._cached_ip_ts = now

@@ -152,6 +152,7 @@ See `examples/lovelace-card.yaml` for a Home Assistant Sections grid card that h
 
 ## Changelog
 
+- **v0.2.2** (2026-12-31): Re-publish retained `availability = online` every 60 s during regular telemetry ticks (zero extra wakeups) so Home Assistant recovers automatically if a Cloud MQTT bridge hiccups or restarts.
 - **v0.2.1** (2026-12-31): Switched `AppIcon.icns` and `trayTemplate` icons to a minimal single-line ECG + green status dot design (pure CoreGraphics vector, shared with [win-lhm-ha-mqtt](https://github.com/KSLengYu/win-lhm-ha-mqtt)); added companion repo link.
 - **v0.2** (2026-12-31): Added read-only `status.sock` (`0600`) to `daemon.py`; added optional native AppKit **AppleSiliconHaBar.app** (1.5 MB bundle, 362 KB binary, 4 tabs, native MQTT CONNECT/CONNACK tester, separate `AppIcon.icns` and 1x/2x `trayTemplate` icons); added `--with-menubar` flag to `install.sh` and cleanup to `uninstall.sh`.
 - **v0.1**: Initial Apple Silicon low-power MQTT daemon with `libmac_native.dylib` and `apple-silicon-ha-powerwatch`.
